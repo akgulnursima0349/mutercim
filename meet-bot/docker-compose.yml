@@ -1,0 +1,98 @@
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: mutercim-postgres
+    environment:
+      POSTGRES_DB: meetbot
+      POSTGRES_USER: meetbot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-meetbot-secret}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5433:5432"
+    restart: unless-stopped
+    networks:
+      - meetbot-network
+
+  redis:
+    image: redis:7-alpine
+    container_name: mutercim-redis
+    restart: unless-stopped
+    networks:
+      - meetbot-network
+
+  realtime-transcriber:
+    build:
+      context: ./realtime-transcriber
+      dockerfile: Dockerfile
+    container_name: mutercim-transcriber
+    ports:
+      - "9090:9090"
+    environment:
+      ASSEMBLYAI_API_KEY: ${ASSEMBLYAI_API_KEY}
+      REDIS_URL: redis://redis:6379/0
+      REDIS_STREAM_KEY: transcription_segments
+      REDIS_SPEAKER_EVENTS_RELATIVE_STREAM_KEY: speaker_events_relative
+    restart: unless-stopped
+    networks:
+      - meetbot-network
+
+  bot-engine:
+    image: vexaai/vexa-lite:latest
+    container_name: mutercim-bot-engine
+    ports:
+      - "8056:8056"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./vexa-config/vexa.conf:/etc/supervisor/conf.d/vexa.conf:ro
+    environment:
+      DATABASE_URL: postgresql://meetbot:${POSTGRES_PASSWORD:-meetbot-secret}@postgres:5432/meetbot
+      REDIS_URL: redis://redis:6379/0
+      REDIS_STREAM_URL: redis://redis:6379/0
+      ADMIN_API_TOKEN: ${ADMIN_API_TOKEN}
+      WHISPER_LIVE_URL: ws://host.docker.internal:9090
+      LOCAL_TRANSCRIPTION_ENABLED: "false"
+      TRANSCRIPTION_MODE: remote
+      REMOTE_TRANSCRIPTION_ENABLED: "true"
+      TRANSCRIBER_URL: http://assemblyai-proxy:8070/v1/audio/transcriptions
+      TRANSCRIBER_API_KEY: ${ASSEMBLYAI_API_KEY}
+      REMOTE_TRANSCRIBER_URL: http://assemblyai-proxy:8070/v1/audio/transcriptions
+      REMOTE_TRANSCRIBER_API_KEY: ${ASSEMBLYAI_API_KEY}
+      REMOTE_TRANSCRIBER_MODEL: best
+      REMOTE_TRANSCRIBER_TEMPERATURE: "0"
+      REMOTE_TRANSCRIBER_LANGUAGE: en
+      LOG_LEVEL: info
+      PORT: 8056
+      NODE_ENV: production
+    depends_on:
+      - postgres
+      - redis
+      - assemblyai-proxy
+    restart: unless-stopped
+    networks:
+      - meetbot-network
+
+  assemblyai-proxy:
+    build:
+      context: ./assemblyai-proxy
+      dockerfile: Dockerfile
+    container_name: mutercim-assemblyai-proxy
+    ports:
+      - "8070:8070"
+    environment:
+      ASSEMBLYAI_API_KEY: ${ASSEMBLYAI_API_KEY}
+      ASSEMBLYAI_SPEECH_MODEL: best
+      MIN_CHUNK_SECONDS: "5"
+      IDLE_FLUSH_SECONDS: "4"
+      MIN_FLUSH_SECONDS: "1.5"
+    restart: unless-stopped
+    networks:
+      - meetbot-network
+
+volumes:
+  pgdata:
+    driver: local
+
+networks:
+  meetbot-network:
+    driver: bridge
